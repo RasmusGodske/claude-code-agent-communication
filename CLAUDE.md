@@ -154,6 +154,17 @@ alias sail='./vendor/bin/sail'
 
 ### Backend Structure
 
+**Service Layer Architecture:**
+- `app/Services/` - Business logic and reusable services
+  - `AgentService.php` - Agent registration, lookup, heartbeat
+  - `ConversationService.php` - Conversation management, participants
+  - `MessageService.php` - Message sending, retrieval, blocking logic
+- **📖 [Full Service Layer Documentation](./docs/SERVICE-LAYER.md)**
+- **📖 [Service Quick Reference](./docs/SERVICE-QUICK-REFERENCE.md)**
+
+**Key Architectural Principle:**
+> MCP Tools and API Controllers are **thin adapters** that use services for all business logic. Services return type-safe DTOs and can be reused across MCP tools, API controllers, and the future dashboard.
+
 **Spatie Laravel Data Integration:**
 - `app/Data/` - Data Transfer Objects using `spatie/laravel-data`
 - `app/Data/Inertia/` - Inertia-specific data objects for frontend props
@@ -163,6 +174,8 @@ alias sail='./vendor/bin/sail'
 - Uses Spatie Laravel Data for type-safe data transfer between backend and frontend
 - TypeScript types are automatically generated from PHP classes using `spatie/laravel-typescript-transformer`
 - Ziggy provides Laravel routes in TypeScript with full type safety
+- Service layer separates business logic from presentation (MCP tools, controllers)
+- All database operations go through services, never directly in tools/controllers
 
 ### Frontend Structure
 
@@ -197,30 +210,33 @@ The project implements Laravel MCP tools for agent communication. This is the **
 **Architecture:**
 - `app/Mcp/` - MCP server and tool definitions
   - `AgentMessagingServer.php` - Main MCP server (stdio transport)
-  - `Tools/` - Individual MCP tools (SendMessageTool, RegisterAgentTool, etc.)
+  - `Tools/` - Individual MCP tools (thin adapters using services)
+- `app/Services/` - Business logic used by MCP tools
 - `routes/ai.php` - MCP server registration
 - `routes/api.php` - REST API endpoints for agent host polling
-- Database tables: `agents`, `messages` - Track agent registry and message queue
+- Database tables: `agents`, `conversations`, `messages`, `conversation_participants`
 
 **MCP Tools (for Claude Code agents):**
-- `send_message` - Send message to another agent (blocking until response received)
-- `send_response` - Send response back to calling agent (unblocks waiting agent)
 - `register_agent` - Register agent with server (tracks active agents)
-- `list_agents` - List all active/available agents
+- `list_agents` - List all registered agents
+- `send_message` - Send message in conversation (auto-creates conversation, optionally blocks for response)
+- `list_conversations` - List all conversations agent is participating in (with unread counts)
+- `get_conversation_messages` - Retrieve message history from a conversation
+- `mark_conversation_read` - Mark conversation as read (clears unread count)
 
-**REST API Endpoints (for agent host managers):**
-- `GET /api/inbox/{agentId}/count` - Check if agent has pending messages
-- `POST /api/inbox/{agentId}/pop` - Retrieve and mark oldest message as delivered
+**REST API Endpoints:**
 - `GET /api/agents` - List all registered agents
-- `POST /api/agents/{agentId}/register` - Register agent via REST
 - `POST /api/agents/{agentId}/heartbeat` - Update agent heartbeat
 
-**Message Flow:**
-1. Tech-lead agent calls `send_message` MCP tool → message stored in database as `pending`
-2. Backend-engineer agent host polls `GET /api/inbox/backend-engineer/count` → sees message
-3. Agent host calls `POST /api/inbox/backend-engineer/pop` → message marked as `delivered`
-4. Backend-engineer agent processes task, calls `send_response` MCP tool → creates response message
-5. Tech-lead's `send_message` call unblocks and returns response content
+**Conversation-Based Message Flow:**
+1. Tech-lead agent calls `send_message` with `participant_agent_ids: ['backend-engineer']`
+2. System auto-creates conversation or finds existing conversation with same participants
+3. Message is stored in conversation
+4. If `wait_for_response: true`, tech-lead's call blocks until backend-engineer responds
+5. Backend-engineer calls `list_conversations` → sees unread message
+6. Backend-engineer calls `get_conversation_messages` → reads message
+7. Backend-engineer calls `send_message` with `conversation_id` → sends response
+8. Tech-lead's blocked call unblocks and returns backend-engineer's response
 
 ### Frontend Dashboard (Secondary Priority)
 

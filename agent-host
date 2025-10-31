@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""
+Agent Host Manager
+
+This script wraps Claude Code to enable multi-agent communication via the MCP server.
+It polls the MCP server for new messages and launches Claude Code when messages arrive.
+
+Usage:
+    ./agent-host <agent-id> [--server-url URL] [--poll-interval SECONDS]
+
+Example:
+    ./agent-host backend-engineer
+    ./agent-host tech-lead --server-url http://localhost:8080
+
+Interactive Commands (while polling):
+    • Press Enter: manually launch Claude (resume current session)
+    • Type 'reset': clear session and start fresh with agent prompt
+    • Type 'session': show current session ID
+    • Press Ctrl+C: stop agent host
+"""
+
+import argparse
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+import urllib.request
+import urllib.error
+import urllib.parse
+from pathlib import Path
+from typing import Optional
+
+
+class AgentHost:
+    def __init__(
+        self,
+        agent_id: str,
+        project_root: Path,
+        server_url: str = "http://localhost:8080",
+        poll_interval: int = 2,
+    ):
+        self.agent_id = agent_id
+        self.project_root = project_root
+        self.server_url = server_url.rstrip("/")
+        self.poll_interval = poll_interval
+        self.system_prompt_file = project_root / ".claude" / "agentic-workflow" / f"{agent_id}.txt"
+
+    def _make_request(
+        self, url: str, method: str = "GET", data: Optional[dict] = None, timeout: int = 10
+    ) -> tuple[Optional[dict], int]:
+        """
+        Make an HTTP request using urllib.
+
+        Returns: (response_data, status_code)
+        """
+        try:
+            headers = {"Content-Type": "application/json"}
+            request_data = json.dumps(data).encode("utf-8") if data else None
+
+            req = urllib.request.Request(url, data=request_data, headers=headers, method=method)
+
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                response_data = json.loads(response.read().decode("utf-8"))
+                return response_data, response.status
+
+        except urllib.error.HTTPError as e:
+            # Try to read error response body
+            try:
+                error_data = json.loads(e.read().decode("utf-8"))
+                return error_data, e.code
+            except Exception:
+                return None, e.code
+        except urllib.error.URLError as e:
+            return None, 0
+        except Exception:
+            return None, 0
+
+    def register_agent(self) -> bool:
+        """Register this agent with the MCP server."""
+        url = f"{self.server_url}/api/agents"
+
+        payload = {
+            "agent_id": self.agent_id,
+            "status": "active",
+        }
+
+        response_data, status_code = self._make_request(url, method="POST", data=payload)
+
+        if status_code in [200, 201]:
+            print(f"✅ Registered agent '{self.agent_id}' with server")
+            return True
+        elif status_code == 0:
+            print(f"❌ Failed to connect to MCP server at {self.server_url}")
+            print(f"\n💡 Make sure the Laravel server is running:")
+            print(f"   ./vendor/bin/sail up")
+            return False
+        else:
+            print(f"⚠️  Failed to register agent: HTTP {status_code}")
+            if response_data:
+                print(f"   Response: {json.dumps(response_data, indent=2)}")
+            return False
+
+    def update_heartbeat(self) -> None:
+        """Update agent heartbeat with the server."""
+        url = f"{self.server_url}/api/agents/{self.agent_id}/heartbeat"
+        self._make_request(url, method="POST", timeout=5)
+        # Silently fail heartbeat updates
+
+    def check_for_messages(self) -> Optional[dict]:
+        """Check if there are unread messages for this agent."""
+        url = f"{self.server_url}/api/inbox/{self.agent_id}/count"
+
+        response_data, status_code = self._make_request(url, method="GET", timeout=5)
+
+        if status_code == 200 and response_data:
+            return response_data if response_data.get("has_messages") else None
+        return None
+
+    def pop_message(self) -> Optional[dict]:
+        """Pop the oldest unread conversation from the inbox."""
+        url = f"{self.server_url}/api/inbox/{self.agent_id}/pop"
+
+        response_data, status_code = self._make_request(url, method="POST", timeout=5)
+
+        if status_code == 200:
+            return response_data
+        return None
+
+    def get_stored_session_id(self) -> Optional[str]:
+        """Get stored session ID if it exists."""
+        session_file = self.project_root / ".agent-workspace" / "agents" / self.agent_id / ".session-id"
+        if session_file.exists():
+            return session_file.read_text().strip()
+        return None
+
+    def store_session_id(self, session_id: str) -> None:
+        """Store session ID for future use."""
+        session_file = self.project_root / ".agent-workspace" / "agents" / self.agent_id / ".session-id"
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        session_file.write_text(session_id)
+
+    def clear_session_id(self) -> bool:
+        """Clear stored session ID to start fresh."""
+        session_file = self.project_root / ".agent-workspace" / "agents" / self.agent_id / ".session-id"
+        if session_file.exists():
+            session_file.unlink()
+            return True
+        return False
+
+    def format_initial_message(self, conversation_data: dict) -> str:
+        """Format the initial message to pass to Claude."""
+        conversation_id = conversation_data["conversation_id"]
+        conversation_title = conversation_data.get("conversation_title", "Untitled")
+        participants = conversation_data["participants"]
+        unread_messages = conversation_data["unread_messages"]
+
+        # Build participant list (excluding self)
+        other_participants = [p for p in participants if p["agent_id"] != self.agent_id]
+        participant_names = ", ".join([p["name"] for p in other_participants])
+
+        message_parts = [
+            f"You are agent `{self.agent_id}`.",
+            f"",
+            f"You have new messages in conversation #{conversation_id} ({conversation_title}).",
+            f"Participants: {participant_names}",
+            f"",
+            f"Unread messages ({len(unread_messages)}):",
+            f"",
+        ]
+
+        for msg in unread_messages:
+            from_name = msg["from_name"]
+            from_agent = msg["from_agent"]
+            content = msg["content"]
+            created_at = msg["created_at"]
+
+            message_parts.append(f"[{created_at}] {from_name} (@{from_agent}):")
+            message_parts.append(f"{content}")
+            message_parts.append("")
+
+        message_parts.append(f"---")
+        message_parts.append(f"")
+        message_parts.append(
+            f"To respond, use the MCP tool `send_message` with `conversation_id: {conversation_id}`."
+        )
+
+        return "\n".join(message_parts)
+
+    def check_manual_trigger(self) -> tuple[bool, Optional[str]]:
+        """
+        Check if user wants to manually trigger Claude (non-blocking).
+
+        Returns: (should_trigger, command)
+        - should_trigger: True if Claude should be launched
+        - command: User command (empty string for Enter, or a command like "reset")
+        """
+        if sys.stdin.isatty():
+            # Check if there's input available without blocking
+            ready, _, _ = select.select([sys.stdin], [], [], 0)
+            if ready:
+                # Read the input
+                user_input = sys.stdin.readline().strip()
+                return True, user_input
+        return False, None
+
+    def launch_claude(self, initial_message: Optional[str] = None) -> int:
+        """
+        Launch Claude Code with full terminal access.
+
+        Returns the exit code.
+        """
+        # Build Claude command
+        cmd = ["claude"]
+
+        # Add agent-automation plugin for idle detection
+        plugin_dir = self.project_root / ".claude" / "plugins" / "agent-automation"
+        if plugin_dir.exists():
+            cmd.extend(["--plugin-dir", str(plugin_dir)])
+
+        # Check if we have a stored session to resume
+        stored_session = self.get_stored_session_id()
+        if stored_session:
+            cmd.extend(["--resume", stored_session])
+            print(f"\n🚀 Launching Claude Code...")
+            print(f"   Resuming session: {stored_session}")
+        else:
+            print(f"\n🚀 Launching Claude Code...")
+            print(f"   Starting new session")
+
+            # Add system prompt only for NEW sessions (not when resuming)
+            if self.system_prompt_file.exists():
+                system_prompt_content = self.system_prompt_file.read_text()
+                cmd.extend(["--append-system-prompt", system_prompt_content])
+            else:
+                print(f"⚠️  System prompt not found: {self.system_prompt_file}")
+                print(f"   Claude will run without agent-specific instructions.")
+
+        # Add initial message only if provided and not resuming
+        # When resuming, we let Claude continue without injecting a new message
+        if initial_message and not stored_session:
+            cmd.append(initial_message)
+
+        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+
+        # Set up environment variables for the plugin
+        env = os.environ.copy()
+        env["AGENT_ID"] = self.agent_id
+        env["MCP_SERVER_URL"] = self.server_url
+
+        # Launch Claude with full terminal access (stdin/stdout/stderr inherited)
+        try:
+            process = subprocess.Popen(cmd, cwd=str(self.project_root), env=env)
+            exit_code = process.wait()
+
+            # Note: We can't easily capture the session ID from Claude Code's output
+            # If the user wants to track sessions, they should use `claude --resume` manually
+            # or we need a different approach
+
+            return exit_code
+        except FileNotFoundError:
+            print(f"\n❌ Error: 'claude' command not found.")
+            print(f"   Make sure Claude Code CLI is installed and in your PATH.")
+            print(f"   See: https://claude.com/code")
+            return 1
+        except KeyboardInterrupt:
+            print(f"\n⚠️  Interrupted by user")
+            process.terminate()
+            return 130
+
+    def set_terminal_title(self, title: str) -> None:
+        """Set the terminal window title using ANSI escape sequences."""
+        if sys.stdout.isatty():
+            # ANSI escape sequence to set terminal title
+            # \033]0; - Sets both window title and icon title
+            # \007 - Bell character (terminal escape sequence terminator)
+            sys.stdout.write(f"\033]0;{title}\007")
+            sys.stdout.flush()
+
+    def print_banner(self) -> None:
+        """Print startup banner."""
+        agent_name = self.agent_id.replace("-", " ").title()
+
+        # Set terminal title
+        self.set_terminal_title(f"Agent Host: {agent_name}")
+
+        print(f"╔═══════════════════════════════════════════════════════╗")
+        print(f"║            AGENT HOST: {agent_name:^24} ║")
+        print(f"╚═══════════════════════════════════════════════════════╝")
+        print(f"")
+        print(f"Agent ID:     {self.agent_id}")
+        print(f"Project:      {self.project_root}")
+        print(f"Server:       {self.server_url}")
+        print(f"Poll interval: {self.poll_interval}s")
+        print(f"")
+
+    def run(self) -> None:
+        """Main polling loop."""
+        self.print_banner()
+
+        # Register with server
+        if not self.register_agent():
+            print(f"\n❌ Failed to register agent. Exiting.")
+            sys.exit(1)
+
+        print(f"\n⏳ Polling for new messages...")
+        print(f"   Commands:")
+        print(f"   • Press Enter: manually launch Claude (resume current session)")
+        print(f"   • Type 'reset': clear session and start fresh")
+        print(f"   • Type 'session': show current session ID")
+        print(f"   • Press Ctrl+C: stop agent host\n")
+
+        heartbeat_counter = 0
+
+        try:
+            while True:
+                # Update heartbeat every 30 seconds (15 poll cycles at 2s interval)
+                heartbeat_counter += 1
+                if heartbeat_counter >= 15:
+                    self.update_heartbeat()
+                    heartbeat_counter = 0
+
+                # Check for manual trigger
+                triggered, command = self.check_manual_trigger()
+                if triggered:
+                    # Handle different commands
+                    if command in ["reset", "new", "clear"]:
+                        print(f"\n🔄 RESETTING SESSION")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                        if self.clear_session_id():
+                            print(f"✅ Session cleared - will start fresh")
+                        else:
+                            print(f"ℹ️  No existing session to clear")
+
+                        # Launch Claude with a fresh session
+                        initial_message = f"You are agent `{self.agent_id}`. Manual takeover initiated."
+                        exit_code = self.launch_claude(initial_message)
+
+                        print(f"\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+                        if exit_code == 0:
+                            print(f"✅ Task completed successfully")
+                        else:
+                            print(f"⚠️  Claude exited with code {exit_code}")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                    elif command == "session":
+                        print(f"\n📋 SESSION INFO")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+                        stored_session = self.get_stored_session_id()
+                        if stored_session:
+                            print(f"Current session ID: {stored_session}")
+                        else:
+                            print(f"No active session (will start fresh on next launch)")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                    else:
+                        # Empty command (just Enter) - manual takeover with current session
+                        print(f"\n🎯 MANUAL TAKEOVER TRIGGERED")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                        # Launch Claude with a generic message
+                        initial_message = f"You are agent `{self.agent_id}`. Manual takeover initiated."
+                        exit_code = self.launch_claude(initial_message)
+
+                        print(f"\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+                        if exit_code == 0:
+                            print(f"✅ Task completed successfully")
+                        else:
+                            print(f"⚠️  Claude exited with code {exit_code}")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                    print(f"\n⏳ Polling for new messages...")
+                    print(f"   Commands:")
+                    print(f"   • Press Enter: manually launch Claude (resume current session)")
+                    print(f"   • Type 'reset': clear session and start fresh")
+                    print(f"   • Type 'session': show current session ID")
+                    print(f"   • Press Ctrl+C: stop agent host\n")
+                    continue
+
+                # Check for messages
+                message_count = self.check_for_messages()
+
+                if message_count:
+                    unread_count = message_count.get("total_unread_messages", 0)
+                    print(f"\n📨 NEW MESSAGES RECEIVED! ({unread_count} unread)")
+                    print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                    # Pop the conversation
+                    conversation_data = self.pop_message()
+
+                    if conversation_data:
+                        # Format and launch Claude
+                        initial_message = self.format_initial_message(conversation_data)
+                        exit_code = self.launch_claude(initial_message)
+
+                        print(f"\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+                        if exit_code == 0:
+                            print(f"✅ Task completed successfully")
+                        else:
+                            print(f"⚠️  Claude exited with code {exit_code}")
+                        print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+
+                        print(f"\n⏳ Polling for new messages...")
+                        print(f"   Commands:")
+                        print(f"   • Press Enter: manually launch Claude (resume current session)")
+                        print(f"   • Type 'reset': clear session and start fresh")
+                        print(f"   • Type 'session': show current session ID")
+                        print(f"   • Press Ctrl+C: stop agent host\n")
+                    else:
+                        print(f"⚠️  Failed to retrieve message details")
+
+                time.sleep(self.poll_interval)
+
+        except KeyboardInterrupt:
+            print(f"\n\n👋 Shutting down agent host...")
+            print(f"   Agent '{self.agent_id}' is now offline.")
+            sys.exit(0)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Agent Host Manager - Wraps Claude Code for multi-agent communication"
+    )
+    parser.add_argument("agent_id", help="Agent ID (e.g., 'backend-engineer', 'tech-lead')")
+    parser.add_argument(
+        "--server-url",
+        default="http://localhost:8080",
+        help="MCP server URL (default: http://localhost:8080 for Laravel Sail)",
+    )
+    parser.add_argument(
+        "--poll-interval",
+        type=int,
+        default=2,
+        help="Polling interval in seconds (default: 2)",
+    )
+    parser.add_argument(
+        "--project-root",
+        type=Path,
+        default=Path.cwd(),
+        help="Project root directory (default: current directory)",
+    )
+
+    args = parser.parse_args()
+
+    # Validate agent ID
+    if not args.agent_id.replace("-", "").replace("_", "").isalnum():
+        print(f"❌ Error: Invalid agent ID '{args.agent_id}'")
+        print(f"   Agent ID should contain only alphanumeric characters, hyphens, and underscores.")
+        sys.exit(1)
+
+    # Create and run agent host
+    host = AgentHost(
+        agent_id=args.agent_id,
+        project_root=args.project_root,
+        server_url=args.server_url,
+        poll_interval=args.poll_interval,
+    )
+
+    host.run()
+
+
+if __name__ == "__main__":
+    main()

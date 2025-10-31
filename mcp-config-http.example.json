@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agent-messaging": {
+      "url": "http://localhost:8080/mcp/agent-messaging",
+      "transport": {
+        "type": "http"
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "agent-automation",
+  "version": "1.0.0",
+  "description": "Enables autonomous agent operation by detecting idle state and gracefully exiting when no work is pending",
+  "author": "Multi-Agent System",
+  "license": "MIT",
+  "hooks": "./config/hooks.json"
+}

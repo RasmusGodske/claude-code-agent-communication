@@ -43,7 +43,6 @@ class HandleInertiaRequests extends Middleware
     {
         [$message, $author] = str(Inspiring::quotes()->random())->explode('-');
 
-
         $inertiaAuthData = null;
         if ($request->user()) {
             $inertiaAuthData = new InertiaAuthData(

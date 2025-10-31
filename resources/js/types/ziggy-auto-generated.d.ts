@@ -21,8 +21,23 @@ declare module 'ziggy-js' {
             },
         ];
         'debugbar.queries.explain': [];
+        'mcp-server.agent-messaging': [];
         home: [];
         dashboard: [];
+        'conversations.index': [];
+        'conversations.show': [
+            {
+                name: 'conversationId';
+                required: true;
+            },
+        ];
+        'agents.index': [];
+        'agents.show': [
+            {
+                name: 'agentId';
+                required: true;
+            },
+        ];
         'profile.edit': [];
         'profile.update': [];
         'profile.destroy': [];
