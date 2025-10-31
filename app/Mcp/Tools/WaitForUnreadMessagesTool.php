@@ -77,7 +77,7 @@ class WaitForUnreadMessagesTool extends Tool
                 return ToolResult::text(
                     "⏱️ No new messages received within {$timeout} seconds.\n\n".
                     "💡 Call wait_for_unread_messages again to continue listening for new work.\n".
-                    "💡 Or proceed with other tasks if you have work to do."
+                    '💡 Or proceed with other tasks if you have work to do.'
                 );
             }
 
