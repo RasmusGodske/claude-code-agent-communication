@@ -9,8 +9,8 @@
     }
   },
   "mounts": [
-    "source=${localWorkspaceFolderBasename}-node_modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
-    "source=${localWorkspaceFolderBasename}-vendor,target=${containerWorkspaceFolder}/vendor,type=volume",
+    "source=${localWorkspaceFolderBasename}-node_modules,target=${containerWorkspaceFolder}/agent-communication-mcp-server/node_modules,type=volume",
+    "source=${localWorkspaceFolderBasename}-vendor,target=${containerWorkspaceFolder}/agent-communication-mcp-server/vendor,type=volume",
   ],
   "workspaceFolder": "/home/vscode/project",
   "workspaceMount": "source=${localWorkspaceFolder},target=/home/vscode/project,type=bind,consistency=delegated",

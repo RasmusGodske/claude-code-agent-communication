@@ -2,21 +2,20 @@
   "permissions": {
     "allow": [
       "Bash(./vendor/bin/sail artisan:*)",
-      "Skill(laravel-data-writer)",
-      "Skill(vue-writer)",
       "mcp__agent-messaging__register-agent-tool",
       "mcp__agent-messaging__list-conversations-tool",
       "mcp__agent-messaging__send-message-tool",
-      "mcp__agent-messaging__get-conversation-messages-tool"
+      "mcp__agent-messaging__get-conversation-messages-tool",
+      "mcp__agent-messaging__mark-conversation-read-tool",
+      "mcp__agent-messaging__wait-for-unread-messages-tool"
     ],
     "deny": [],
     "ask": []
   },
   "enableAllProjectMcpServers": true,
-  "enabledMcpjsonServers": [
-    "agent-messaging"
-  ],
-  "enabledPlugins": {
-    "my-first-plugin@test-marketplace": true
-  }
+  "plugins": [
+    {
+      "path": "./agent-host-cli/plugins/agent-automation"
+    }
+  ]
 }

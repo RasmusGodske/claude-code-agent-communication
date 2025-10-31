@@ -40,12 +40,38 @@ class AgentHost:
         project_root: Path,
         server_url: str = "http://localhost:8080",
         poll_interval: int = 2,
+        prompt_file: Optional[Path] = None,
+        prompt_dir: Optional[Path] = None,
     ):
         self.agent_id = agent_id
         self.project_root = project_root
         self.server_url = server_url.rstrip("/")
         self.poll_interval = poll_interval
-        self.system_prompt_file = project_root / ".claude" / "agentic-workflow" / f"{agent_id}.txt"
+
+        # Flexible prompt file resolution
+        if prompt_file:
+            # Explicit prompt file provided
+            self.system_prompt_file = prompt_file
+        elif prompt_dir:
+            # Prompt directory provided, look for {agent_id}.txt
+            self.system_prompt_file = prompt_dir / f"{agent_id}.txt"
+        else:
+            # Default fallback (for backward compatibility)
+            # Try common locations in order
+            possible_locations = [
+                project_root / ".claude" / "agentic-workflow" / f"{agent_id}.txt",
+                project_root / ".agents" / f"{agent_id}.txt",
+                project_root / "agents" / f"{agent_id}.txt",
+            ]
+            self.system_prompt_file = None
+            for location in possible_locations:
+                if location.exists():
+                    self.system_prompt_file = location
+                    break
+
+            # If still not found, use first default location (will warn later if missing)
+            if not self.system_prompt_file:
+                self.system_prompt_file = possible_locations[0]
 
     def _make_request(
         self, url: str, method: str = "GET", data: Optional[dict] = None, timeout: int = 10
@@ -214,10 +240,12 @@ class AgentHost:
         # Build Claude command
         cmd = ["claude"]
 
-        # Add agent-automation plugin for idle detection
-        plugin_dir = self.project_root / ".claude" / "plugins" / "agent-automation"
-        if plugin_dir.exists():
-            cmd.extend(["--plugin-dir", str(plugin_dir)])
+        # Add agent-host-cli settings file (includes plugins and permissions)
+        # This file is part of the agent-host-cli tool, not the project
+        script_dir = Path(__file__).parent
+        settings_file = script_dir / "settings.json"
+        if settings_file.exists():
+            cmd.extend(["--settings", str(settings_file)])
 
         # Check if we have a stored session to resume
         stored_session = self.get_stored_session_id()
@@ -289,10 +317,13 @@ class AgentHost:
         print(f"║            AGENT HOST: {agent_name:^24} ║")
         print(f"╚═══════════════════════════════════════════════════════╝")
         print(f"")
-        print(f"Agent ID:     {self.agent_id}")
-        print(f"Project:      {self.project_root}")
-        print(f"Server:       {self.server_url}")
+        print(f"Agent ID:      {self.agent_id}")
+        print(f"Project:       {self.project_root}")
+        print(f"Server:        {self.server_url}")
         print(f"Poll interval: {self.poll_interval}s")
+        print(f"Prompt file:   {self.system_prompt_file}")
+        if not self.system_prompt_file.exists():
+            print(f"               ⚠️  File does not exist!")
         print(f"")
 
     def run(self) -> None:
@@ -441,6 +472,16 @@ def main():
         default=Path.cwd(),
         help="Project root directory (default: current directory)",
     )
+    parser.add_argument(
+        "--prompt-file",
+        type=Path,
+        help="Explicit path to agent system prompt file",
+    )
+    parser.add_argument(
+        "--prompt-dir",
+        type=Path,
+        help="Directory containing agent prompt files (looks for {agent-id}.txt)",
+    )
 
     args = parser.parse_args()
 
@@ -456,6 +497,8 @@ def main():
         project_root=args.project_root,
         server_url=args.server_url,
         poll_interval=args.poll_interval,
+        prompt_file=args.prompt_file,
+        prompt_dir=args.prompt_dir,
     )
 
     host.run()
