@@ -1,0 +1,5 @@
+# Local settings (machine-specific, should not be committed)
+settings.local.json
+
+# Session data (optional - uncomment if you don't want to commit sessions)
+# sessions.json

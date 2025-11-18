@@ -1,0 +1,11 @@
+{
+  "inbox_url": "http://localhost:8000",
+  "poll_interval": 2.0,
+  "idle_timeout": 3.0,
+  "status_line": true,
+
+  "inbox_detector": {
+    "command": "./examples/check-inbox-file.sh",
+    "default_prompt": "Read your inbox, you got a message"
+  }
+}
